@@ -83,6 +83,19 @@ one is enough, `_ 2` ₂ and `^ 2` ². If you prefer a sequence from another
 table, add it to your own rules in the options; it behaves like a built-in
 one.
 
+### Naming your own sequences
+
+In your own file, a comment at the end of a line names its result for the
+list and for search, and words after `|` are more search words:
+
+    <Multi_key> <s> <m> : "⛄"  # snowman | frosty
+
+A line `<Multi_key> <Multi_key>` followed by three or more lowercase letters
+makes that word a name typed after Compose, as with the built-in names, and
+yours win over them. Other XCompose programs read the comment as a comment
+and the `<Multi_key> <Multi_key>` line as an ordinary sequence, so the file
+still works in X11.
+
 ## Event log
 
 The options page shows the last 2000 events the extension has seen, so that a

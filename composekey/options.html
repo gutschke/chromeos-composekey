@@ -159,6 +159,14 @@
         otherwise, they will be omitted.
       </p>
       <p>
+        A comment at the end of a line names its result in the list and in
+        search, and words after <code>|</code> are more search words:
+        <code>&lt;Multi_key&gt; &lt;s&gt; &lt;m&gt; : "⛄"  # snowman | frosty</code>.
+        A line starting <code>&lt;Multi_key&gt; &lt;Multi_key&gt;</code> and
+        followed by three or more lowercase letters also makes that word a
+        name to type after Compose; your names win over the built-in ones.
+      </p>
+      <p>
         If a sequence is defined more than once, the last definition wins, so
         your own lines after <code>include "%L"</code> replace built-in ones.
       </p>

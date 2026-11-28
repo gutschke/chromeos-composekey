@@ -3205,7 +3205,7 @@ function parseSequence(line) {
   // The result string may contain \" and \\ (X11's own Compose file uses
   // both, e.g. for the backslash and quotation-mark results); [^"]* used to
   // stop at the first \" and keep \\ as two characters.
-  while (!(match = /^\s*:\s*(?:"((?:[^"\\]|\\.)*)"\s*)?(\w+)?\s*(?:#\s*.*)?$/
+  while (!(match = /^\s*:\s*(?:"((?:[^"\\]|\\.)*)"\s*)?(\w+)?\s*(?:#\s*(.*))?$/
                .exec(rest))) {
     event = parseEvent(rest);
     rest = event.rest;
@@ -3229,7 +3229,9 @@ function parseSequence(line) {
         });
   }
 
-  return {events: events, result: new Result(string, sym)};
+  // The comment, if any, names the result for the finder (see customMeta).
+  return {events: events, result: new Result(string, sym),
+          comment: (match[3] || '').trim()};
 }
 
 /**
@@ -3260,6 +3262,7 @@ function parseComposeFile(composeFile) {
 
   let lines = composeFile.split('\n');
   let lineNumber = 0;
+  const meta = new Map();
   let numCustom = 0;
   for (let line of lines) {
     lineNumber += 1;
@@ -3282,6 +3285,7 @@ function parseComposeFile(composeFile) {
       continue;
     }
     sequence.builtin = false;
+    noteCustomMeta(meta, sequence);
     let result = addSequence(root, sequence);
     if (result.warning) {
       warnings.push({line: line, message: result.warning});
@@ -3296,7 +3300,40 @@ function parseComposeFile(composeFile) {
     root: root,
     warnings: warnings,
     errors: errors,
+    meta: meta,
   };
+}
+
+/**
+ * What a line of the user's file says about its result, for the finder:
+ *  - the comment is its name, and words after "|" are search keywords:
+ *    `... : "🥳"  # partying face | party | hat`; an all-capitals comment
+ *    (a Unicode name, as X11's own files have) is lowercased;
+ *  - `<Multi_key> <Multi_key>` and three or more lowercase letters make that
+ *    word a name typed after Compose, as in the built-in table. The user's
+ *    names win over built-in ones: they chose them.
+ * @param {!Map<string, {name: string, aliases: !Array<string>,
+ *     typed: !Array<string>}>} meta by result text
+ * @param {{events: !Array<{sym: string}>, result: !Result, comment: string}}
+ *     sequence
+ */
+function noteCustomMeta(meta, sequence) {
+  const text = sequence.result.string ?? sequence.result.keysym;
+  if (!text) return;
+  const m = meta.get(text) || {name: '', aliases: [], typed: []};
+  const [name, ...aliases] = sequence.comment.split('|').map((s) => {
+    s = s.trim().replace(/\s+/g, ' ');
+    return /\p{Ll}/u.test(s) ? s : s.toLowerCase();
+  });
+  if (name && !m.name) m.name = name;
+  m.aliases.push(...aliases.filter((a) => a));
+  const syms = sequence.events.map((e) => e.sym);
+  if (syms.length >= 5 && syms[0] == 'Multi_key' && syms[1] == 'Multi_key' &&
+      syms.slice(2).every((s) => /^[a-z]$/.test(s))) {
+    const word = syms.slice(2).join('');
+    if (!m.typed.includes(word)) m.typed.push(word);
+  }
+  meta.set(text, m);
 }
 
 /**
@@ -3319,6 +3356,9 @@ let onComposeKeyLoaded = null;
 
 const defaultComposeFile = 'include "%L"\n';
 
+/** What the user's file says about its results (noteCustomMeta). */
+let customMeta = new Map();
+
 /**
  * Sets the contents of the compose file (to local or sync storage) and parses
  * it into the root state (to session storage).
@@ -3336,6 +3376,7 @@ function setComposeFile(content) {
 
   const parsed = parseComposeFile(content);
   rootState = parsed.root;
+  customMeta = parsed.meta;
   finderIndex = null;
   composeFile = content;
   fileStatus.warnings = parsed.warnings;
@@ -3417,6 +3458,7 @@ function clearComposeFile() {
 function loadComposeFileAtStartup(savedPaths) {
   const parsed = parseComposeFile(composeFile);
   rootState = parsed.root;
+  customMeta = parsed.meta;
   finderIndex = null;
   fileStatus = {warnings: parsed.warnings, errors: parsed.errors};
 

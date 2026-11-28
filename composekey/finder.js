@@ -193,6 +193,24 @@ function builtinMeta() {
                         curated: rank > 0, order: rank > 0 ? rank : 100000 + i});
     }
   });
+  // What the user's file says (noteCustomMeta): their names come first. For
+  // a built-in character the table's name stays the displayed one, and the
+  // comment is one more search term: X11-style comments ("latin small letter
+  // a with diaeresis") are worse names than the table's.
+  let i = 0;
+  for (const [text, c] of customMeta) {
+    const m = meta.get(text);
+    if (m) {
+      const extra = [c.name, ...c.aliases].filter((a) => a && a !== m.name);
+      if (extra.length) m.aliases = [m.aliases, ...extra].filter((a) => a).join('|');
+      m.typed = [...c.typed, ...m.typed.filter((w) => !c.typed.includes(w))];
+      m.primary = m.typed[0] || '';
+    } else {
+      meta.set(text, {name: c.name, aliases: c.aliases.join('|'), primary: c.typed[0] || '',
+                      typed: c.typed, curated: false, order: 50000 + i++});
+    }
+    meta.get(text).userTyped = c.typed;
+  }
   return meta;
 }
 
@@ -267,6 +285,7 @@ function buildFinderIndex() {
     finderIndex.set(text, {
       keys: b.keys, result: b.result, name: m.name, order: m.order,
       curated: m.curated, aliases, rawAliases, primary: m.primary, typed: m.typed,
+      userTyped: m.userTyped || [],
       search: [m.name.toLowerCase(), ...aliases, m.primary].join('|'),
     });
     const e = finderIndex.get(text);
@@ -294,6 +313,10 @@ function namesIndex() {
   for (const [text, e] of finderIndex) {
     // A character's own (first) name ranks before its other names.
     (e.typed || []).forEach((w, i) => best.set(w, {text, score: e.order + (i ? 1e6 : 0)}));
+  }
+  // Names from the user's file win over everything else.
+  for (const [text, e] of finderIndex) {
+    for (const w of e.userTyped) best.set(w, {text, score: -1});
   }
   finderNames = {map: best, sorted: [...best.keys()].sort()};
   return finderNames;
