@@ -317,3 +317,71 @@ typed names are single words, one character each, chosen by the generator
 from the suggestions. Cost accepted: a word that merely starts with a name
 gives the character and the rest (`yenta` ¥ta, `infity` ∞ity). `~ =` became
 ≈ (≅ is `= ~`).
+
+## Round four: more emoji, and naming your own sequences (2026-11-28)
+
+**The request.** The owner wanted the rest of the emoji an Android phone has,
+without making the default table bigger, found by their standard names and
+by looser search terms; extending the file format was allowed if it stays
+backwards compatible.
+
+**Panel** (an input-method designer, an extension engineer, a Unicode/CLDR
+person, an emoji-heavy user and a minimalist). Rulings:
+- **Delivery.** Ship the set with the extension (`emoji-extra.json`), off by
+  default; a checkbox adds the line `#@include emoji` to the user's file,
+  which stays small enough to sync. A pasted 250 KB file would sync to no
+  other device and never get fixes. The line is the only switch: a separate
+  setting could disagree with it. Backwards compatible means old files work
+  unchanged, and new ones still load in X11 and WinCompose, so every addition
+  lives in a comment.
+- **Names.** The displayed name is the CLDR short name. Typed names are one
+  word only, never keywords ("face" is a keyword of a hundred emoji), and
+  switching the set on must not change what any built-in name or sequence
+  types. Skin tones and flags are search-only; a tone shows when the query
+  names one.
+- **Your own file.** A comment names a line's result (`# snowman | frosty`,
+  words after `|` searched too); `<Multi_key> <Multi_key>` and letters is a
+  typed name, and the user's win over built-in ones.
+- **Search.** Plurals and British/American spellings everywhere, words in
+  any order (already so); no fuzzier matching than one typo, which across
+  15,000 words is noise.
+- **Pushback, accepted.** ChromeOS's own emoji picker is better for browsing;
+  this is for typing a name you know.
+
+**Hand review.** As with the built-in table, the mechanical CLDR import was
+only the first step. Six reviewers, one per emoji group, chose typed names
+people would use (`shrug`, `tada`, `facepalm`), removed weak ones (`man`,
+`person`), and added everyday search words (`wizard` for 🧙 "mage"); the
+merge was checked across groups (three clashes, settled by hand) and the
+build refuses a hand-picked name that breaks a rule.
+
+**The prefix rule, refined.** At first a new name was refused if any
+built-in name or letter sequence started it, which blocked `pig` (`pi`),
+`soccer` (`so`) and `piano`. But `pi` already waits for the next key, because
+`pizza` exists; `pig` changes nothing about it. Only a built-in that is typed
+at once today (`fire`, `sun`, `hot`) blocks. test/extra-emoji.test.js types
+every built-in name and letter sequence with and without the set and
+requires the same result.
+
+**Then dropped, by the owner (2026-11-28).** On the Chromebook, Compose
+`fireworks` gave 🔥works: `fire` blocked the name. The owner chose to let
+`fire` wait for the next key when the set is on, as built-in `heart` already
+waits for `hearts`. Only a name equal to a built-in one is refused now; 40
+more names became possible (`fireworks`, `hotdog`, `cupcake`, `owl`). The
+test now requires that a built-in name ended with Space gives what it did.
+
+**Data structures.** Search ran over every entry on every key, which with
+5,000 entries made typing a name four times slower. The index now maps each
+word to its entries, keeps the words sorted for prefixes, keeps three-letter
+fragments for matches inside a word, and walks a trie with a budget of one
+edit for typos. A map of deleted-letter forms was the alternative for typos;
+tools/bench-search-index.js found the trie three times faster to build and
+smaller, which counts more than its slower (microsecond) lookups because the
+index is rebuilt after every worker start. test/search-index.test.js checks
+that the index finds exactly what scoring every entry does.
+
+**Seen on a Chromebook (2026-11-28).** The font draws every emoji up to
+Emoji 15.1 and shows empty boxes from 16.0 on
+(`tools/gen-sequences.py emoji-font-test`), so the set stops at 15.1. The
+first finder key after the worker starts takes about 85 ms here with the
+set (30 ms without); on the Chromebook it felt fine in a first test.

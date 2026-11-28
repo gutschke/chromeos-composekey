@@ -83,6 +83,22 @@ one is enough, `_ 2` ₂ and `^ 2` ². If you prefer a sequence from another
 table, add it to your own rules in the options; it behaves like a built-in
 one.
 
+### More emoji
+
+The built-in table has about 150 popular emoji. "More emoji" in the options
+adds the rest of what an Android phone offers, about 1,700 more, plus their
+skin tones. Search finds them by name or by everyday words (Compose, Tab,
+`wizard` finds 🧙, which Unicode calls "mage"), and nearly 800 can be typed
+by name after Compose: `sloth`, `violin`, `piano`. A skin tone shows up when
+the search asks for it, as in `thumbs up dark`. Flags are search-only: as names, `turkey` and
+`jersey` would be ambiguous.
+
+The checkbox adds a line `#@include emoji` to your file. The names come from
+Unicode's CLDR data, reviewed by hand in `sequences/emoji-extra-names.tsv`.
+With them on, a built-in name that is the start of an extra one waits for
+the next key, the way built-in `heart` ❤️ waits for `hearts` 💕: Compose
+`fireworks` is 🎆, and `fire` followed by Space is still 🔥.
+
 ### Naming your own sequences
 
 In your own file, a comment at the end of a line names its result for the

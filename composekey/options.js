@@ -49,7 +49,37 @@ async function restore() {
     composeFileElem.value = response.composeFile;
     updateComposeFileStatus();
   }
+  showExtraEmoji();
 }
+
+// "More emoji" is the line "#@include emoji" in the compose file, and
+// nothing else: the checkbox shows whether the line is there, and adds or
+// removes it. Two separate switches could disagree.
+const EXTRA_EMOJI_LINE = /^[ \t]*#@include\s+emoji\s*$/m;
+
+function showExtraEmoji() {
+  document.getElementById('extraEmoji').checked =
+      EXTRA_EMOJI_LINE.test(document.getElementById('composeFile').value);
+}
+
+document.getElementById('extraEmoji').addEventListener('change', (event) => {
+  const elem = document.getElementById('composeFile');
+  let text = elem.value;
+  if (event.target.checked) {
+    // After include "%L" if there is one, so that the user's own lines,
+    // which come later, still win.
+    const m = /^[ \t]*include\s+"%L"[ \t]*$/m.exec(text);
+    const at = m ? m.index + m[0].length : 0;
+    text = text.slice(0, at) + (m ? '\n' : '') + '#@include emoji' +
+        (m ? '' : '\n') + text.slice(at);
+  } else {
+    text = text.replace(/^[ \t]*#@include\s+emoji\s*$\n?/gm, '');
+  }
+  elem.value = text;
+  updateComposeFile();
+}, {passive: true});
+document.getElementById('composeFile')
+    .addEventListener('input', showExtraEmoji, {passive: true});
 
 document.addEventListener('DOMContentLoaded', restore);
 
@@ -175,6 +205,7 @@ document.getElementById('loadComposeFile')
     let r = new FileReader();
     r.onload = () => {
       document.getElementById('composeFile').value = r.result;
+      showExtraEmoji();
       updateComposeFile();
     };
     r.readAsText(f);

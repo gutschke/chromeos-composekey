@@ -3097,9 +3097,9 @@ function addSequence(root, sequence) {
  * Adds the built-in sequence definitions to root.
  * @param {EventState!} root
  */
-function addBuiltinSequences(root) {
+function addBuiltinSequences(root, rows = builtinSequences) {
   let added = 0;
-  for (const [keys, string] of builtinSequences) {
+  for (const [keys, string] of rows) {
     if (keys.length === 0) continue;  // by name only (finder.js)
     let events = [{mods: modifiersAny, sym: 'Multi_key'}];
 
@@ -3262,11 +3262,24 @@ function parseComposeFile(composeFile) {
 
   let lines = composeFile.split('\n');
   let lineNumber = 0;
+  const extras = [];
   const meta = new Map();
   let numCustom = 0;
   for (let line of lines) {
     lineNumber += 1;
     line = line.trim();
+    // "#@include emoji": the extra emoji shipped with the extension
+    // (emoji-extra.json). A comment to every other XCompose reader, so a file
+    // that uses it still loads in X11 and WinCompose.
+    if (/^#@include\s+emoji\s*$/.test(line)) {
+      if (extraEmojiRows) {
+        addBuiltinSequences(root, extraEmojiRows);
+        extras.push(...extraEmojiRows);
+      } else {
+        warnings.push({line, message: 'The extra emoji could not be loaded.'});
+      }
+      continue;
+    }
     if (line.length == 0 || /^(#.*)?$/.test(line)) {
       // Empty or comment-only line.
       continue;
@@ -3300,6 +3313,7 @@ function parseComposeFile(composeFile) {
     root: root,
     warnings: warnings,
     errors: errors,
+    extras: extras,
     meta: meta,
   };
 }
@@ -3356,8 +3370,32 @@ let onComposeKeyLoaded = null;
 
 const defaultComposeFile = 'include "%L"\n';
 
+/**
+ * The extra emoji (emoji-extra.json, from tools/gen-sequences.py), rows in the
+ * format of builtinSequences. Fetched only for a file that asks for them with
+ * "#@include emoji", so nobody else pays for them when the worker starts.
+ * @type {?Array}
+ */
+let extraEmojiRows = null;
+/** Rows a "#@include emoji" line added to the live tree, for finder.js. */
+let extraRows = [];
 /** What the user's file says about its results (noteCustomMeta). */
 let customMeta = new Map();
+
+/**
+ * @param {string} file the compose file about to be parsed
+ * @return {!Promise<void>} resolves when the extra emoji are loaded, if the
+ *     file uses them; never rejects (parseComposeFile then warns)
+ */
+function loadExtraEmoji(file) {
+  if (extraEmojiRows || !/^[ \t]*#@include\s+emoji\s*$/m.test(file)) {
+    return Promise.resolve();
+  }
+  return fetch(chrome.runtime.getURL('emoji-extra.json'))
+      .then((r) => r.json())
+      .then((rows) => { extraEmojiRows = Object.freeze(rows); })
+      .catch((e) => console.error('Could not load emoji-extra.json:', e));
+}
 
 /**
  * Sets the contents of the compose file (to local or sync storage) and parses
@@ -3376,6 +3414,7 @@ function setComposeFile(content) {
 
   const parsed = parseComposeFile(content);
   rootState = parsed.root;
+  extraRows = parsed.extras;
   customMeta = parsed.meta;
   finderIndex = null;
   composeFile = content;
@@ -3458,6 +3497,7 @@ function clearComposeFile() {
 function loadComposeFileAtStartup(savedPaths) {
   const parsed = parseComposeFile(composeFile);
   rootState = parsed.root;
+  extraRows = parsed.extras;
   customMeta = parsed.meta;
   finderIndex = null;
   fileStatus = {warnings: parsed.warnings, errors: parsed.errors};
@@ -3657,6 +3697,9 @@ const initPromise =
 
           // Parsed here, inside initPromise, so no listener can see a
           // half-initialised tree.
+          return loadExtraEmoji(composeFile).then(() => options);
+        })
+        .then((options) => {
           const parseStart = Date.now();
           loadComposeFileAtStartup(options.statePaths);
           logEvent('ready', `(parsing took ${Date.now() - parseStart} ms)`);
@@ -3707,8 +3750,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
       }
 
-      setComposeFile(message.data);
-      sendResponse({result: 'OK'});
+      loadExtraEmoji(message.data).then(() => {
+        setComposeFile(message.data);
+        sendResponse({result: 'OK'});
+      });
       return true;
     }
     case 'getLog': {

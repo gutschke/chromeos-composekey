@@ -184,13 +184,17 @@ function reachable(starts, limit = Infinity) {
  */
 function builtinMeta() {
   const meta = new Map();
-  builtinSequences.forEach((row, i) => {
+  // The extra emoji ("#@include emoji") rank after the whole built-in table.
+  const rows = [...builtinSequences, ...extraRows];
+  rows.forEach((row, i) => {
     if (!meta.has(row[1])) {
       // Characters named by hand rank in names.tsv order, before the rest.
       const rank = row[4] || 0;
       const typed = row[5] ? row[5].split(' ') : [];
+      const order = rank > 0 ? rank :
+          (i < builtinSequences.length ? 100000 : 200000) + i;
       meta.set(row[1], {name: row[2] || '', aliases: row[3] || '', primary: typed[0] || '', typed,
-                        curated: rank > 0, order: rank > 0 ? rank : 100000 + i});
+                        curated: rank > 0, order});
     }
   });
   // What the user's file says (noteCustomMeta): their names come first. For
@@ -248,7 +252,7 @@ function buildFinderIndex() {
   // For a built-in character, teach the table's own first sequence ("o o"
   // for °, not whichever the walk met first), if the live tree still types it.
   const first = new Map();
-  for (const row of builtinSequences) {
+  for (const row of [...builtinSequences, ...extraRows]) {
     if (!first.has(row[1])) first.set(row[1], []);
     first.get(row[1]).push(row[0]);
   }

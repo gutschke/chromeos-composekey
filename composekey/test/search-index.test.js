@@ -40,7 +40,8 @@ function queries(words) {
   return [...new Set(out)];
 }
 
-for (const [label, file] of [['built-in table', 'include "%L"\n']]) {
+for (const [label, file] of [['built-in table', 'include "%L"\n'],
+                             ['with the extra emoji', 'include "%L"\n#@include emoji\n']]) {
   test(`search: the index finds what scoring every entry finds (${label})`, async () => {
     const ctx = await worker(file);
     const words = vm.runInContext('searchIndex().sorted', ctx);
