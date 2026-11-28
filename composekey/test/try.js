@@ -19,6 +19,9 @@
  *
  * Each run starts fresh. To continue a session, run it again with more
  * actions on the end.
+ *
+ * Environment: TRY_FILE, a compose file to use instead of the default;
+ * TRY_OPTIONS, settings as JSON ({"finderCommitDelayMs": 1500, ...}).
  */
 'use strict';
 
@@ -39,6 +42,11 @@ function isShifted(ch) {
 async function main(actions) {
   const s = new Session();
   if (process.env.TRY_FILE) s.setComposeFile(process.env.TRY_FILE);
+  // Settings as the options page stores them, e.g.
+  // TRY_OPTIONS='{"finderDelayMs": 600, "finderCommitDelayMs": 1500}'.
+  for (const [k, v] of Object.entries(JSON.parse(process.env.TRY_OPTIONS || '{}'))) {
+    s.storage.areas.sync.set(k, v);
+  }
   s.start();
   await s.settle();
   s.worker.focus();
