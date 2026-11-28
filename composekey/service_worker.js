@@ -3416,7 +3416,7 @@ function setComposeFile(content) {
   rootState = parsed.root;
   extraRows = parsed.extras;
   customMeta = parsed.meta;
-  finderIndex = null;
+  finderForget();
   composeFile = content;
   fileStatus.warnings = parsed.warnings;
   fileStatus.errors = parsed.errors;
@@ -3499,7 +3499,7 @@ function loadComposeFileAtStartup(savedPaths) {
   rootState = parsed.root;
   extraRows = parsed.extras;
   customMeta = parsed.meta;
-  finderIndex = null;
+  finderForget();
   fileStatus = {warnings: parsed.warnings, errors: parsed.errors};
 
   // Resume a composition that survived the restart, if its saved positions
@@ -3709,7 +3709,22 @@ const initPromise =
 chrome.storage.session.remove(['rootState', 'states']);
 
 // Listen for config updates from the options page.
+// Messages from the options page wait for initPromise, as key and focus
+// events do. Otherwise a setting changed while the worker was starting was
+// applied and then overwritten by the value start-up had just read from
+// storage (seen: "Right Alt or Right Control" chosen, only Right Alt
+// working until the setting was chosen again), and a page asking for the
+// settings got values not yet loaded.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  initPromise.then(() => handleMessage(message, sendResponse));
+  return true;   // the answer comes later
+});
+
+/**
+ * @param {*} message from the options page: {command, data}
+ * @param {function(*)} sendResponse
+ */
+function handleMessage(message, sendResponse) {
   if (!message || !message.command) {
     sendResponse({error: 'No command?'});
     return true;
@@ -3776,7 +3791,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
   }
-});
+}
 
 /**
  * A result held back because its sequence is complete but also the start of a

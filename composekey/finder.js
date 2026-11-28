@@ -76,6 +76,22 @@ let finderSig = '';
 /** output -> {keys, result, name, keywords}: what the live tree can type. */
 let finderIndex = null;
 
+/**
+ * Forgets the finder's index and everything derived from it (names, search
+ * index): called whenever the tree changes (a new compose file, a worker
+ * start). Each is rebuilt on first use. The derived ones used to be
+ * cleared only as a side effect of rebuilding the index, so after a new
+ * file whichever was asked first decided: right after "More emoji" was
+ * switched on, the first letters after Compose were judged against the
+ * old names, and "scuba" stayed underlined.
+ */
+function finderForget() {
+  finderIndex = null;
+  finderVariants = null;
+  finderNames = null;
+  finderSearch = null;
+}
+
 function setFinder(value) {
   chrome.storage.session.set({'finder': value});
   finder = value;
@@ -309,8 +325,8 @@ function buildFinderIndex() {
 let finderNames = null;
 let finderVariants = null;
 function namesIndex() {
+  if (!finderIndex) buildFinderIndex();   // first: it clears finderNames
   if (finderNames) return finderNames;
-  if (!finderIndex) buildFinderIndex();
   // The generator decides which words are names, one character each
   // (tools/gen-sequences.py, typed_names); everything else is searched.
   const best = new Map();
@@ -671,8 +687,8 @@ function scoreEntry(e, words, forms) {
  */
 let finderSearch = null;
 function searchIndex() {
+  if (!finderIndex) buildFinderIndex();   // first: it clears finderSearch
   if (finderSearch) return finderSearch;
-  if (!finderIndex) buildFinderIndex();
   const entries = [...finderIndex];
   const all = new Map();
   const inName = new Map();
@@ -1004,18 +1020,12 @@ function* permutations(list) {
 
 /** Could `prefix` be the start of a name? (Words of names and aliases.) */
 function startsAName(prefix) {
-  if (!finderIndex) buildFinderIndex();
-  if (!finderWords) {
-    finderWords = new Set();
-    for (const e of finderIndex.values()) {
-      for (const w of e.search.split(/[\s|-]+/)) if (w) finderWords.add(w);
-    }
-  }
+  const {sorted} = searchIndex();
   const p = prefix.toLowerCase();
-  for (const w of finderWords) if (w.startsWith(p)) return true;
-  return false;
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] < p) lo = m + 1; else hi = m; }
+  return lo < sorted.length && sorted[lo].startsWith(p);
 }
-let finderWords = null;
 
 /** A name one typo away from `word` ("fier": fire), for words of four
  * letters or more; null if none, or if `word` is itself a name. */
@@ -1048,8 +1058,7 @@ function nameStem(word) {
 
 /** Is `text` a whole word of some name or alias ("yen", "heart")? */
 function isWholeName(text) {
-  startsAName('');  // builds finderWords
-  return finderWords.has(text.toLowerCase());
+  return searchIndex().all.has(text.toLowerCase());
 }
 
 function finderComputeRows() {

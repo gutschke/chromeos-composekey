@@ -60,7 +60,10 @@ function makeArea(map, latencyMs, log) {
   };
   return {
     get(keys, cb) {
-      return withCallback(later(() => {
+      // Read at call time: Chrome answers storage calls in the order they
+      // were made, so a get made before a set returns the old value.
+      const now = new Map(map);
+      return withCallback(later((map = now) => {
         const out = {};
         if (keys == null) {
           for (const [k, v] of map) out[k] = clone(v);
