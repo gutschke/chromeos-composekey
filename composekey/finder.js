@@ -76,6 +76,22 @@ let finderSig = '';
 /** output -> {keys, result, name, keywords}: what the live tree can type. */
 let finderIndex = null;
 
+/**
+ * Forgets the finder's index and everything derived from it (names, search
+ * index): called whenever the tree changes (a new compose file, a worker
+ * start). Each is rebuilt on first use. The derived ones used to be
+ * cleared only as a side effect of rebuilding the index, so after a new
+ * file whichever was asked first decided: right after "More emoji" was
+ * switched on, the first letters after Compose were judged against the
+ * old names, and "scuba" stayed underlined.
+ */
+function finderForget() {
+  finderIndex = null;
+  finderVariants = null;
+  finderNames = null;
+  finderSearch = null;
+}
+
 function setFinder(value) {
   chrome.storage.session.set({'finder': value});
   finder = value;
@@ -184,15 +200,37 @@ function reachable(starts, limit = Infinity) {
  */
 function builtinMeta() {
   const meta = new Map();
-  builtinSequences.forEach((row, i) => {
+  // The extra emoji ("#@include emoji") rank after the whole built-in table.
+  const rows = [...builtinSequences, ...extraRows];
+  rows.forEach((row, i) => {
     if (!meta.has(row[1])) {
       // Characters named by hand rank in names.tsv order, before the rest.
       const rank = row[4] || 0;
       const typed = row[5] ? row[5].split(' ') : [];
+      const order = rank > 0 ? rank :
+          (i < builtinSequences.length ? 100000 : 200000) + i;
       meta.set(row[1], {name: row[2] || '', aliases: row[3] || '', primary: typed[0] || '', typed,
-                        curated: rank > 0, order: rank > 0 ? rank : 100000 + i});
+                        curated: rank > 0, order});
     }
   });
+  // What the user's file says (noteCustomMeta): their names come first. For
+  // a built-in character the table's name stays the displayed one, and the
+  // comment is one more search term: X11-style comments ("latin small letter
+  // a with diaeresis") are worse names than the table's.
+  let i = 0;
+  for (const [text, c] of customMeta) {
+    const m = meta.get(text);
+    if (m) {
+      const extra = [c.name, ...c.aliases].filter((a) => a && a !== m.name);
+      if (extra.length) m.aliases = [m.aliases, ...extra].filter((a) => a).join('|');
+      m.typed = [...c.typed, ...m.typed.filter((w) => !c.typed.includes(w))];
+      m.primary = m.typed[0] || '';
+    } else {
+      meta.set(text, {name: c.name, aliases: c.aliases.join('|'), primary: c.typed[0] || '',
+                      typed: c.typed, curated: false, order: 50000 + i++});
+    }
+    meta.get(text).userTyped = c.typed;
+  }
   return meta;
 }
 
@@ -230,7 +268,7 @@ function buildFinderIndex() {
   // For a built-in character, teach the table's own first sequence ("o o"
   // for °, not whichever the walk met first), if the live tree still types it.
   const first = new Map();
-  for (const row of builtinSequences) {
+  for (const row of [...builtinSequences, ...extraRows]) {
     if (!first.has(row[1])) first.set(row[1], []);
     first.get(row[1]).push(row[0]);
   }
@@ -267,9 +305,15 @@ function buildFinderIndex() {
     finderIndex.set(text, {
       keys: b.keys, result: b.result, name: m.name, order: m.order,
       curated: m.curated, aliases, rawAliases, primary: m.primary, typed: m.typed,
+      userTyped: m.userTyped || [],
       search: [m.name.toLowerCase(), ...aliases, m.primary].join('|'),
     });
+    const e = finderIndex.get(text);
+    // Worked out once here, not for every key typed in a search.
+    e.words = e.search.split(/[\s|-]+/);
+    e.tone = e.search.includes('skin tone');
   }
+  finderSearch = null;
   finderNames = null;
 }
 
@@ -281,14 +325,18 @@ function buildFinderIndex() {
 let finderNames = null;
 let finderVariants = null;
 function namesIndex() {
+  if (!finderIndex) buildFinderIndex();   // first: it clears finderNames
   if (finderNames) return finderNames;
-  if (!finderIndex) buildFinderIndex();
   // The generator decides which words are names, one character each
   // (tools/gen-sequences.py, typed_names); everything else is searched.
   const best = new Map();
   for (const [text, e] of finderIndex) {
     // A character's own (first) name ranks before its other names.
     (e.typed || []).forEach((w, i) => best.set(w, {text, score: e.order + (i ? 1e6 : 0)}));
+  }
+  // Names from the user's file win over everything else.
+  for (const [text, e] of finderIndex) {
+    for (const w of e.userTyped) best.set(w, {text, score: -1});
   }
   finderNames = {map: best, sorted: [...best.keys()].sort()};
   return finderNames;
@@ -386,11 +434,15 @@ function nameRows(name) {
     starts.sort((a, b) => a.length - b.length || map.get(a).score - map.get(b).score);
   }
   // Before those: characters called exactly that ("pi": π, greek pi).
+  // (Both need `name` as a whole word of the entry: the index has them.)
   const exact = [];
-  for (const [text, e] of finderIndex) {
+  const {entries, all} = searchIndex();
+  for (const id of all.get(name) || []) {
+    const [text, e] = entries[id];
     if (e.aliases.includes(name) || wordScore(e.name.toLowerCase(), name) === 0) exact.push(text);
   }
-  const rank = new Map(searchRows(name).filter((r) => r.kind === 'result')
+  const found = searchRows(name);
+  const rank = new Map(found.filter((r) => r.kind === 'result')
       .map((r, i) => [resultText(r.result), i]));
   exact.sort((a, b) => (rank.get(a) ?? 1e9) - (rank.get(b) ?? 1e9));
   const seen = new Set();
@@ -411,7 +463,7 @@ function nameRows(name) {
     rows.push({kind: 'result', result: e.result, candidate: visibleGlyph(text),
                label: e.keys ? teachLabel(e) : 'Compose ' + w, annotation: nameOf(text)});
   }
-  for (const r of searchRows(name)) {
+  for (const r of found) {
     if (r.kind === 'result' && !seen.has(resultText(r.result))) {
       seen.add(resultText(r.result));
       rows.push(r);
@@ -533,29 +585,59 @@ function searchRows(query) {
     return [NAME_HINT_ROW];
   }
   if (!finderIndex) buildFinderIndex();
+  const scored = searchScored(words, query);
+  if (scored.length === 0) {
+    return [{kind: 'hint', candidate: '∅', label: '', annotation: 'nothing found'}];
+  }
+  return scored.map(({text, e}) => ({
+    kind: 'result', result: e.result, candidate: visibleGlyph(text),
+    label: teachLabel(e), annotation: nameOf(text),
+  }));
+}
+
+/**
+ * The entries matching every word of the query, best first, each with its
+ * score: 0 the display name is the query, 1 an alias is; otherwise 2 plus,
+ * for each word, how well it matches (wordScore: whole word 0, start of a
+ * word 2, inside one 4, a typo 3), one more for a match outside the display
+ * name, half more for a plural or the other spelling (wordForms).
+ *
+ * Only the entries the index (searchIndex) finds for every word are scored:
+ * with the extra emoji there are over 5,000 entries, and a search runs on
+ * every key while a name is typed. scoreEntry() is the same rule applied to
+ * one entry; it answers query words the index does not cover (with "-" or
+ * "|" in them), and test/finder.test.js checks that both agree.
+ * @param {!Array<string>} words the query, lowercase, split at spaces
+ * @param {string} query as typed (a capital in it puts capitals first)
+ * @return {!Array<{text: string, e: !Object, score: number}>}
+ */
+function searchScored(words, query, {linear = false} = {}) {
   const q = words.join(' ');
-  // A capital in the query ("E") puts capitals first.
   const cased = /\p{Lu}/u.test(query) ? query.trim() : null;
+  const forms = words.map(wordForms);
+  const toned = words.some((w) => SKIN_WORDS.has(w));
+  const entries = searchIndex().entries;
+  let candidates;   // entry id -> score so far
+  if (linear || forms.some((fs) => fs.some(([x]) => /[\s|-]/.test(x)))) {
+    candidates = new Map();
+    entries.forEach(([, e], id) => {
+      const s = scoreEntry(e, words, forms);
+      if (s !== Infinity) candidates.set(id, s);
+    });
+  } else {
+    candidates = indexScores(words, forms);
+  }
   const scored = [];
-  for (const [text, e] of finderIndex) {
+  for (const id of [...candidates.keys()].sort((a, b) => a - b)) {
+    const [text, e] = entries[id];
+    // Skin-tone variants (👍🏽 "thumbs up: medium skin tone") only when the
+    // query asks for a tone; otherwise the plain emoji stands for them all.
+    if (e.tone && !toned) continue;
     const name = e.name.toLowerCase();
-    let score;
-    if (name === q) {
-      score = 0;
-    } else if (e.aliases.includes(q)) {
-      score = 1;
-    } else {
-      score = 2;
-      for (const w of words) {
-        let s = Math.min(wordScore(name, w), wordScore(e.search, w) + 1);
-        // One typo in a longer word ("fier") beats matching it inside
-        // another word ("modifier").
-        if (s >= 4 && w.length >= 4 && hasOneEdit(e.search, w)) s = 3;
-        if (s === Infinity) { score = Infinity; break; }
-        score += s;
-      }
-    }
-    if (score === Infinity) continue;
+    let score = name === q ? 0 : e.aliases.includes(q) ? 1 : candidates.get(id);
+    // "dark" means dark, not medium-dark, unless the query says medium.
+    if (/medium-(dark|light) skin tone/.test(name) && !words.includes('medium') &&
+        !words.some((w) => w.startsWith('medium-'))) score += 0.5;
     if (cased !== null && !e.name.includes(cased) && !text.includes(cased)) score += 0.5;
     // Styled variants (ℼ double-struck pi, 🂱 ace of hearts) after the
     // plain character, unless the query asks for the style.
@@ -564,14 +646,206 @@ function searchRows(query) {
     scored.push({text, e, score});
   }
   scored.sort((a, b) => a.score - b.score || b.e.curated - a.e.curated ||
-      a.e.order - b.e.order || a.e.keys.length - b.e.keys.length);
-  if (scored.length === 0) {
-    return [{kind: 'hint', candidate: '∅', label: '', annotation: 'nothing found'}];
+      a.e.order - b.e.order || (a.e.keys || []).length - (b.e.keys || []).length);
+  return scored;
+}
+
+/** The word part of an entry's score (2 + per word), or Infinity: the rule
+ * searchScored() states, applied to one entry by scanning its text. */
+function scoreEntry(e, words, forms) {
+  const name = e.name.toLowerCase();
+  let score = 2;
+  for (const [k, w] of words.entries()) {
+    let s = Infinity;
+    for (const [x, cost] of forms[k]) {
+      s = Math.min(s, cost + Math.min(wordScore(name, x), wordScore(e.search, x) + 1));
+    }
+    // One typo in a longer word ("fier") beats matching it inside another
+    // word ("modifier").
+    if (s >= 4 && w.length >= 4 && e.words.some((x) => oneEdit(w, x))) s = 3;
+    if (s === Infinity) return Infinity;
+    score += s;
   }
-  return scored.map(({text, e}) => ({
-    kind: 'result', result: e.result, candidate: visibleGlyph(text),
-    label: teachLabel(e), annotation: nameOf(text),
-  }));
+  return score;
+}
+
+/**
+ * Lookups that answer, for every word of the finder's entries, which words
+ * a query word matches, without looking at every entry:
+ *  - all, inName: word -> ids of the entries with it (in the display name);
+ *  - sorted: every word in order, for the words starting with a query word
+ *    (a binary search finds the first; the rest follow);
+ *  - grams: three letters -> the words containing them, for a query word
+ *    inside a word ("rot" in "carrot");
+ *  - trie: the words letter by letter, for one typo: walked with a budget
+ *    of one edit (nearWords). tools/bench-search-index.js compared it with
+ *    a map from every word with one letter left out: the trie built three
+ *    times faster in two thirds of the memory, which is what counts, as
+ *    the index is rebuilt after every worker start; its lookups were slower
+ *    but still a few microseconds.
+ * Words are split as wordScore() splits them, at spaces, "|" and "-".
+ */
+let finderSearch = null;
+function searchIndex() {
+  if (!finderIndex) buildFinderIndex();   // first: it clears finderSearch
+  if (finderSearch) return finderSearch;
+  const entries = [...finderIndex];
+  const all = new Map();
+  const inName = new Map();
+  const add = (map, w, id) => {
+    const ids = map.get(w);
+    if (!ids) map.set(w, [id]);
+    else if (ids[ids.length - 1] !== id) ids.push(id);
+  };
+  entries.forEach(([, e], id) => {
+    for (const w of e.words) if (w) add(all, w, id);
+    for (const w of e.name.toLowerCase().split(/[\s|-]+/)) if (w) add(inName, w, id);
+  });
+  const sorted = [...all.keys()].sort();
+  const grams = new Map();
+  const trie = new Map();
+  for (const w of sorted) {
+    for (let i = 0; i + 3 <= w.length; i++) add(grams, w.slice(i, i + 3), w);
+    let n = trie;
+    for (const ch of w) {
+      let c = n.get(ch);
+      if (!c) n.set(ch, c = new Map());
+      n = c;
+    }
+    n.set('', w);   // a word ends here
+  }
+  finderSearch = {entries, all, inName, sorted, grams, trie};
+  return finderSearch;
+}
+
+/**
+ * The words in `trie` one edit from `w` (oneEdit: a letter added, dropped
+ * or changed, or two neighbours swapped), not w itself.
+ * @param {!Map} trie letter -> node; '' -> the word ending there
+ * @param {string} w
+ * @return {!Array<string>}
+ */
+function nearWords(trie, w) {
+  const out = new Set();
+  const exact = (n, i) => {   // the rest of w, with the edit used up
+    for (; n && i < w.length; i++) n = n.get(w[i]);
+    if (n && n.has('')) out.add(n.get(''));
+  };
+  const walk = (n, i) => {
+    if (!n) return;
+    if (i < w.length) {
+      walk(n.get(w[i]), i + 1);                         // the same letter
+      exact(n, i + 1);                                  // w has a letter too many
+      for (const [ch, c] of n) {
+        if (ch === '') continue;
+        if (ch !== w[i]) exact(c, i + 1);               // a letter changed
+        exact(c, i);                                    // w lacks a letter
+      }
+      if (i + 1 < w.length && w[i] !== w[i + 1]) {      // two neighbours swapped
+        const a = n.get(w[i + 1]);
+        exact(a && a.get(w[i]), i + 2);
+      }
+    } else {
+      for (const [ch, c] of n) if (ch !== '' && c.has('')) out.add(c.get(''));   // one more at the end
+    }
+  };
+  walk(trie, 0);
+  out.delete(w);
+  return [...out];
+}
+
+/** searchScored()'s word scores, from the index: id -> 2 + per word. */
+function indexScores(words, forms) {
+  const {all, inName, sorted, grams, trie} = searchIndex();
+  let total = null;
+  for (const [k, w] of words.entries()) {
+    const best = new Map();   // id -> this word's score
+    const offer = (ids, s) => {
+      for (const id of ids || []) if (!(best.get(id) <= s)) best.set(id, s);
+    };
+    for (const [x, cost] of forms[k]) {
+      // Each word containing x, with wordScore's score for it.
+      const found = new Map();
+      if (all.has(x)) found.set(x, 0);
+      if (x.length >= 2) {
+        let lo = 0, hi = sorted.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] < x) lo = m + 1; else hi = m; }
+        for (let i = lo; i < sorted.length && sorted[i].startsWith(x); i++) {
+          if (!found.has(sorted[i])) found.set(sorted[i], 2);
+        }
+      }
+      if (x.length >= 3) {
+        let fewest = null;
+        for (let i = 0; i + 3 <= x.length; i++) {
+          const g = grams.get(x.slice(i, i + 3)) || [];
+          if (!fewest || g.length < fewest.length) fewest = g;
+        }
+        for (const v of fewest) if (!found.has(v) && v.includes(x)) found.set(v, 4);
+      }
+      for (const [v, s] of found) {
+        offer(inName.get(v), cost + s);
+        offer(all.get(v), cost + s + 1);
+      }
+    }
+    if (w.length >= 4) {
+      for (const v of nearWords(trie, w)) {
+        for (const id of all.get(v)) if (!(best.get(id) < 4)) best.set(id, 3);
+      }
+    }
+    if (total === null) {
+      total = new Map([...best].map(([id, s]) => [id, 2 + s]));
+    } else {
+      for (const [id, s] of total) {
+        if (best.has(id)) total.set(id, s + best.get(id)); else total.delete(id);
+      }
+    }
+  }
+  return total;
+}
+
+const SKIN_WORDS = new Set(['skin', 'tone', 'light', 'medium', 'dark',
+                            'medium-light', 'medium-dark']);
+
+/**
+ * `w` and the other forms it may stand for, each with what it costs against
+ * an exact match: the singular of a plural ("hearts", "flags", "faces"), and
+ * the other of a British and American spelling ("colour", "grey").
+ * @param {string} w a query word, lowercase
+ * @return {!Array<!Array>} [form, cost] pairs, w itself first
+ */
+function wordForms(w) {
+  const forms = [[w, 0]];
+  const add = (x) => { if (x.length >= 3 && !forms.some((f) => f[0] === x)) forms.push([x, 0.5]); };
+  for (const x of [w, ...spellings(w)]) {
+    if (x !== w) add(x);
+    if (x.length >= 4) {
+      if (x.endsWith('ies')) add(x.slice(0, -3) + 'y');
+      else if (/(ch|sh|ss|x)es$/.test(x)) add(x.slice(0, -2));
+      else if (x.endsWith('s') && !x.endsWith('ss')) add(x.slice(0, -1));
+    }
+  }
+  return forms;
+}
+
+// British and American spellings, as pairs of word parts.
+const SPELLINGS = Object.freeze([
+  ['colour', 'color'], ['grey', 'gray'], ['favour', 'favor'], ['savour', 'savor'],
+  ['centre', 'center'], ['metre', 'meter'], ['litre', 'liter'], ['theatre', 'theater'],
+  ['aeroplane', 'airplane'], ['moustache', 'mustache'], ['jewellery', 'jewelry'],
+  ['doughnut', 'donut'], ['tyre', 'tire'], ['pyjama', 'pajama'], ['mum', 'mom'],
+  ['honour', 'honor'], ['neighbour', 'neighbor'], ['flavour', 'flavor'],
+  ['labour', 'labor'], ['harbour', 'harbor'], ['catalogue', 'catalog'],
+  ['cheque', 'check'], ['plough', 'plow'], ['sceptic', 'skeptic'],
+]);
+
+/** The other spellings of `w`, from SPELLINGS ("greyhound" -> "grayhound"). */
+function spellings(w) {
+  const out = [];
+  for (const [a, b] of SPELLINGS) {
+    if (w.includes(a)) out.push(w.replace(a, b));
+    if (w.includes(b)) out.push(w.replace(b, a));
+  }
+  return out;
 }
 
 const VARIANT = /double-struck|mathematical|modifier|playing card|fullwidth|circled|parenthesized|superscript|subscript|small capital|combining|reversed|turned/;
@@ -746,18 +1020,12 @@ function* permutations(list) {
 
 /** Could `prefix` be the start of a name? (Words of names and aliases.) */
 function startsAName(prefix) {
-  if (!finderIndex) buildFinderIndex();
-  if (!finderWords) {
-    finderWords = new Set();
-    for (const e of finderIndex.values()) {
-      for (const w of e.search.split(/[\s|-]+/)) if (w) finderWords.add(w);
-    }
-  }
+  const {sorted} = searchIndex();
   const p = prefix.toLowerCase();
-  for (const w of finderWords) if (w.startsWith(p)) return true;
-  return false;
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] < p) lo = m + 1; else hi = m; }
+  return lo < sorted.length && sorted[lo].startsWith(p);
 }
-let finderWords = null;
 
 /** A name one typo away from `word` ("fier": fire), for words of four
  * letters or more; null if none, or if `word` is itself a name. */
@@ -790,8 +1058,7 @@ function nameStem(word) {
 
 /** Is `text` a whole word of some name or alias ("yen", "heart")? */
 function isWholeName(text) {
-  startsAName('');  // builds finderWords
-  return finderWords.has(text.toLowerCase());
+  return searchIndex().all.has(text.toLowerCase());
 }
 
 function finderComputeRows() {

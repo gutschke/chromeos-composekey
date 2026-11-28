@@ -2816,8 +2816,10 @@ function logKey(keyData, requestId) {
   if (composeKey !== undefined) {
     // Characters stay anonymous (the log must not record text); named
     // keys (Enter, ArrowDown, ...) are shown, as they say what was done.
-    entry[3] = isComposeCode(keyData.code) ? 'compose' :
-        modifierKeys.has(keyData.key) ? 'modifier' :
+    // Which modifier (AltRight, ControlRight, ...) is not text, and says why
+    // a key did or did not act as Compose.
+    entry[3] = isComposeCode(keyData.code) ? 'compose ' + keyData.code :
+        modifierKeys.has(keyData.key) ? 'modifier ' + keyData.code :
         [...String(keyData.key)].length == 1 ? 'char' :
         String(keyData.key || keyData.code);
   }
@@ -3097,9 +3099,9 @@ function addSequence(root, sequence) {
  * Adds the built-in sequence definitions to root.
  * @param {EventState!} root
  */
-function addBuiltinSequences(root) {
+function addBuiltinSequences(root, rows = builtinSequences) {
   let added = 0;
-  for (const [keys, string] of builtinSequences) {
+  for (const [keys, string] of rows) {
     if (keys.length === 0) continue;  // by name only (finder.js)
     let events = [{mods: modifiersAny, sym: 'Multi_key'}];
 
@@ -3205,7 +3207,7 @@ function parseSequence(line) {
   // The result string may contain \" and \\ (X11's own Compose file uses
   // both, e.g. for the backslash and quotation-mark results); [^"]* used to
   // stop at the first \" and keep \\ as two characters.
-  while (!(match = /^\s*:\s*(?:"((?:[^"\\]|\\.)*)"\s*)?(\w+)?\s*(?:#\s*.*)?$/
+  while (!(match = /^\s*:\s*(?:"((?:[^"\\]|\\.)*)"\s*)?(\w+)?\s*(?:#\s*(.*))?$/
                .exec(rest))) {
     event = parseEvent(rest);
     rest = event.rest;
@@ -3229,7 +3231,9 @@ function parseSequence(line) {
         });
   }
 
-  return {events: events, result: new Result(string, sym)};
+  // The comment, if any, names the result for the finder (see customMeta).
+  return {events: events, result: new Result(string, sym),
+          comment: (match[3] || '').trim()};
 }
 
 /**
@@ -3260,10 +3264,24 @@ function parseComposeFile(composeFile) {
 
   let lines = composeFile.split('\n');
   let lineNumber = 0;
+  const extras = [];
+  const meta = new Map();
   let numCustom = 0;
   for (let line of lines) {
     lineNumber += 1;
     line = line.trim();
+    // "#@include emoji": the extra emoji shipped with the extension
+    // (emoji-extra.json). A comment to every other XCompose reader, so a file
+    // that uses it still loads in X11 and WinCompose.
+    if (/^#@include\s+emoji\s*$/.test(line)) {
+      if (extraEmojiRows) {
+        addBuiltinSequences(root, extraEmojiRows);
+        extras.push(...extraEmojiRows);
+      } else {
+        warnings.push({line, message: 'The extra emoji could not be loaded.'});
+      }
+      continue;
+    }
     if (line.length == 0 || /^(#.*)?$/.test(line)) {
       // Empty or comment-only line.
       continue;
@@ -3282,6 +3300,7 @@ function parseComposeFile(composeFile) {
       continue;
     }
     sequence.builtin = false;
+    noteCustomMeta(meta, sequence);
     let result = addSequence(root, sequence);
     if (result.warning) {
       warnings.push({line: line, message: result.warning});
@@ -3296,7 +3315,41 @@ function parseComposeFile(composeFile) {
     root: root,
     warnings: warnings,
     errors: errors,
+    extras: extras,
+    meta: meta,
   };
+}
+
+/**
+ * What a line of the user's file says about its result, for the finder:
+ *  - the comment is its name, and words after "|" are search keywords:
+ *    `... : "🥳"  # partying face | party | hat`; an all-capitals comment
+ *    (a Unicode name, as X11's own files have) is lowercased;
+ *  - `<Multi_key> <Multi_key>` and three or more lowercase letters make that
+ *    word a name typed after Compose, as in the built-in table. The user's
+ *    names win over built-in ones: they chose them.
+ * @param {!Map<string, {name: string, aliases: !Array<string>,
+ *     typed: !Array<string>}>} meta by result text
+ * @param {{events: !Array<{sym: string}>, result: !Result, comment: string}}
+ *     sequence
+ */
+function noteCustomMeta(meta, sequence) {
+  const text = sequence.result.string ?? sequence.result.keysym;
+  if (!text) return;
+  const m = meta.get(text) || {name: '', aliases: [], typed: []};
+  const [name, ...aliases] = sequence.comment.split('|').map((s) => {
+    s = s.trim().replace(/\s+/g, ' ');
+    return /\p{Ll}/u.test(s) ? s : s.toLowerCase();
+  });
+  if (name && !m.name) m.name = name;
+  m.aliases.push(...aliases.filter((a) => a));
+  const syms = sequence.events.map((e) => e.sym);
+  if (syms.length >= 5 && syms[0] == 'Multi_key' && syms[1] == 'Multi_key' &&
+      syms.slice(2).every((s) => /^[a-z]$/.test(s))) {
+    const word = syms.slice(2).join('');
+    if (!m.typed.includes(word)) m.typed.push(word);
+  }
+  meta.set(text, m);
 }
 
 /**
@@ -3320,6 +3373,33 @@ let onComposeKeyLoaded = null;
 const defaultComposeFile = 'include "%L"\n';
 
 /**
+ * The extra emoji (emoji-extra.json, from tools/gen-sequences.py), rows in the
+ * format of builtinSequences. Fetched only for a file that asks for them with
+ * "#@include emoji", so nobody else pays for them when the worker starts.
+ * @type {?Array}
+ */
+let extraEmojiRows = null;
+/** Rows a "#@include emoji" line added to the live tree, for finder.js. */
+let extraRows = [];
+/** What the user's file says about its results (noteCustomMeta). */
+let customMeta = new Map();
+
+/**
+ * @param {string} file the compose file about to be parsed
+ * @return {!Promise<void>} resolves when the extra emoji are loaded, if the
+ *     file uses them; never rejects (parseComposeFile then warns)
+ */
+function loadExtraEmoji(file) {
+  if (extraEmojiRows || !/^[ \t]*#@include\s+emoji\s*$/m.test(file)) {
+    return Promise.resolve();
+  }
+  return fetch(chrome.runtime.getURL('emoji-extra.json'))
+      .then((r) => r.json())
+      .then((rows) => { extraEmojiRows = Object.freeze(rows); })
+      .catch((e) => console.error('Could not load emoji-extra.json:', e));
+}
+
+/**
  * Sets the contents of the compose file (to local or sync storage) and parses
  * it into the root state (to session storage).
  * @param {string} content
@@ -3336,7 +3416,9 @@ function setComposeFile(content) {
 
   const parsed = parseComposeFile(content);
   rootState = parsed.root;
-  finderIndex = null;
+  extraRows = parsed.extras;
+  customMeta = parsed.meta;
+  finderForget();
   composeFile = content;
   fileStatus.warnings = parsed.warnings;
   fileStatus.errors = parsed.errors;
@@ -3417,7 +3499,9 @@ function clearComposeFile() {
 function loadComposeFileAtStartup(savedPaths) {
   const parsed = parseComposeFile(composeFile);
   rootState = parsed.root;
-  finderIndex = null;
+  extraRows = parsed.extras;
+  customMeta = parsed.meta;
+  finderForget();
   fileStatus = {warnings: parsed.warnings, errors: parsed.errors};
 
   // Resume a composition that survived the restart, if its saved positions
@@ -3615,6 +3699,9 @@ const initPromise =
 
           // Parsed here, inside initPromise, so no listener can see a
           // half-initialised tree.
+          return loadExtraEmoji(composeFile).then(() => options);
+        })
+        .then((options) => {
           const parseStart = Date.now();
           loadComposeFileAtStartup(options.statePaths);
           logEvent('ready', `(parsing took ${Date.now() - parseStart} ms)`);
@@ -3624,7 +3711,22 @@ const initPromise =
 chrome.storage.session.remove(['rootState', 'states']);
 
 // Listen for config updates from the options page.
+// Messages from the options page wait for initPromise, as key and focus
+// events do. Otherwise a setting changed while the worker was starting was
+// applied and then overwritten by the value start-up had just read from
+// storage (seen: "Right Alt or Right Control" chosen, only Right Alt
+// working until the setting was chosen again), and a page asking for the
+// settings got values not yet loaded.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  initPromise.then(() => handleMessage(message, sendResponse));
+  return true;   // the answer comes later
+});
+
+/**
+ * @param {*} message from the options page: {command, data}
+ * @param {function(*)} sendResponse
+ */
+function handleMessage(message, sendResponse) {
   if (!message || !message.command) {
     sendResponse({error: 'No command?'});
     return true;
@@ -3665,8 +3767,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
       }
 
-      setComposeFile(message.data);
-      sendResponse({result: 'OK'});
+      loadExtraEmoji(message.data).then(() => {
+        setComposeFile(message.data);
+        sendResponse({result: 'OK'});
+      });
       return true;
     }
     case 'getLog': {
@@ -3689,7 +3793,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
   }
-});
+}
 
 /**
  * A result held back because its sequence is complete but also the start of a

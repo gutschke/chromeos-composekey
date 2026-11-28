@@ -60,7 +60,10 @@ function makeArea(map, latencyMs, log) {
   };
   return {
     get(keys, cb) {
-      return withCallback(later(() => {
+      // Read at call time: Chrome answers storage calls in the order they
+      // were made, so a get made before a set returns the old value.
+      const now = new Map(map);
+      return withCallback(later((map = now) => {
         const out = {};
         if (keys == null) {
           for (const [k, v] of map) out[k] = clone(v);
@@ -204,7 +207,10 @@ class Worker {
         local: makeArea(storage.areas.local, latency('local'), rec.storageLog),
         session: makeArea(storage.areas.session, latency('session'), rec.storageLog),
       },
-      runtime: {onMessage: makeEvent(), onInstalled: makeEvent(), lastError: undefined},
+      runtime: {
+        onMessage: makeEvent(), onInstalled: makeEvent(), lastError: undefined,
+        getURL: (p) => 'chrome-extension://test/' + p,
+      },
     };
     const quietConsole = {
       log: () => {},
@@ -217,6 +223,13 @@ class Worker {
       chrome: this.chrome,
       console: opts.verbose ? console : quietConsole,
       setTimeout, clearTimeout, Promise, Object, JSON,
+      // fetch() of the extension's own files, as Chrome serves them.
+      fetch: async (url) => {
+        const file = path.join(path.dirname(WORKER_PATH),
+                               url.replace(/^chrome-extension:\/\/test\//, ''));
+        const body = fs.readFileSync(file, 'utf8');
+        return {ok: true, json: async () => JSON.parse(body), text: async () => body};
+      },
       // As in a classic service worker: run each script in the same global
       // scope, from the worker's own directory.
       importScripts: (...files) => {
