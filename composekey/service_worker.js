@@ -2816,8 +2816,10 @@ function logKey(keyData, requestId) {
   if (composeKey !== undefined) {
     // Characters stay anonymous (the log must not record text); named
     // keys (Enter, ArrowDown, ...) are shown, as they say what was done.
-    entry[3] = isComposeCode(keyData.code) ? 'compose' :
-        modifierKeys.has(keyData.key) ? 'modifier' :
+    // Which modifier (AltRight, ControlRight, ...) is not text, and says why
+    // a key did or did not act as Compose.
+    entry[3] = isComposeCode(keyData.code) ? 'compose ' + keyData.code :
+        modifierKeys.has(keyData.key) ? 'modifier ' + keyData.code :
         [...String(keyData.key)].length == 1 ? 'char' :
         String(keyData.key || keyData.code);
   }

@@ -55,7 +55,7 @@ test('the log shows keys, commits and focus changes', async () => {
   assert.match(log, /start/);
   assert.match(log, /ready/);
   assert.match(log, /FOCUS context 42, keys in flight: 0, type text/);
-  assert.match(log, /keydown compose +suppressed after \d+ ms/);
+  assert.match(log, /keydown compose AltRight +suppressed after \d+ ms/);
   assert.match(log, /keydown char +suppressed after \d+ ms +composing/);
   assert.match(log, /commit text, context 42, confirmed after \d+ ms/);
   assert.match(log, /BLUR context 42/);
