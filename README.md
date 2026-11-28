@@ -28,6 +28,10 @@ reduced to its Compose key extension. Compared with upstream:
   were.
 - The Compose key can be "Right Alt or Right Control": either works, and
   Right Control helps in apps where Alt opens a menu.
+- Optional: the rest of the emoji an Android phone has, about 1,700 more.
+  Search finds them by name or everyday words, and many can be typed by
+  name (`sloth`, `violin`).
+- Your own sequences can be named in a comment, and found by that name.
 - Custom compose files too large for Chrome sync are no longer replaced by the
   default file.
 
